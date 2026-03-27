@@ -1,577 +1,549 @@
 """
 Form 4 Insider Trading Scanner
-Market-wide scanner — who's buying, who's selling, and what it means.
+Market-wide SEC Form 4 scanner — clean, data-first design.
 """
 
 import streamlit as st
 import plotly.graph_objects as go
-import plotly.express as px
 import pandas as pd
 from datetime import datetime, timedelta
-import threading
 
-# ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="Insider Trading Scanner",
     page_icon="📡",
     layout="wide",
 )
 
-# ── Styles ─────────────────────────────────────────────────────────────────────
+# ── Design system ──────────────────────────────────────────────────────────────
 st.markdown("""
 <style>
-  [data-testid="stAppViewContainer"] { background: #0d1117; }
-  [data-testid="stSidebar"]          { background: #161b22; border-right: 1px solid #21262d; }
-  .main .block-container             { padding-top: 1rem; max-width: 1600px; }
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
-  h1,h2,h3,h4 { color: #e6edf3 !important; }
-  p,li,label   { color: #8b949e; }
+* { margin:0; padding:0; box-sizing:border-box; }
 
-  /* Metric cards */
-  [data-testid="metric-container"] {
-    background: #161b22; border: 1px solid #21262d;
-    border-radius: 12px; padding: 1rem 1.25rem;
-  }
-  [data-testid="stMetricValue"] { color: #e6edf3 !important; font-size: 1.6rem !important; }
-  [data-testid="stMetricLabel"] { color: #8b949e !important; font-size: 0.78rem !important; letter-spacing: .04em; text-transform: uppercase; }
-  [data-testid="stMetricDelta"] { font-size: 0.82rem !important; }
+:root {
+  --bg:       #06080d;
+  --card:     #0d1117;
+  --card-alt: #111820;
+  --hover:    #161b22;
+  --border:   #21262d;
+  --border-l: #30363d;
+  --text:     #e6edf3;
+  --muted:    #8b949e;
+  --dim:      #484f58;
+  --green:    #3fb950;
+  --red:      #f85149;
+  --blue:     #58a6ff;
+  --orange:   #f0883e;
+}
 
-  /* Ticker badge */
-  .ticker-badge {
-    display: inline-block; background: #1a1f2e; border: 1px solid #30363d;
-    border-radius: 6px; padding: 1px 8px; font-size: 0.8rem;
-    font-weight: 700; color: #58a6ff; font-family: monospace;
-  }
+html, body, [data-testid="stAppViewContainer"],
+[data-testid="stMain"], [data-testid="stMainBlockContainer"] {
+  background: var(--bg) !important;
+  font-family: 'Inter', -apple-system, sans-serif !important;
+  color: var(--text) !important;
+}
 
-  /* Row cards in leaderboard */
-  .lead-row {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: .5rem .75rem; border-radius: 8px; margin-bottom: .3rem;
-    background: #161b22; border: 1px solid #21262d;
-  }
-  .lead-row:hover { border-color: #30363d; }
+/* Kill Streamlit chrome */
+#MainMenu, footer, [data-testid="stToolbar"],
+[data-testid="stSidebar"], [data-testid="stHeader"],
+[data-testid="stDecoration"], .stDeployButton { display:none !important; }
 
-  .buy-glow  { border-left: 3px solid #3fb950 !important; }
-  .sell-glow { border-left: 3px solid #f85149 !important; }
+.main .block-container {
+  padding: 0 !important;
+  max-width: 100% !important;
+}
 
-  /* Feed rows */
-  .feed-row {
-    display: flex; align-items: center; gap: .75rem;
-    padding: .45rem .75rem; border-bottom: 1px solid #21262d;
-    font-size: .82rem;
-  }
-  .feed-row:last-child { border-bottom: none; }
+/* ── Topbar ── */
+.topbar {
+  background: linear-gradient(180deg,#0d1117 0%,var(--bg) 100%);
+  border-bottom: 1px solid var(--border);
+  padding: 18px 32px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  backdrop-filter: blur(12px);
+}
+.topbar-left { display:flex; align-items:center; gap:16px; }
+.logo {
+  font-size: 26px; font-weight:900;
+  background: linear-gradient(135deg,#f0883e 0%,#f0c040 50%,#3fb950 100%);
+  -webkit-background-clip:text; -webkit-text-fill-color:transparent;
+  letter-spacing:-1px;
+}
+.logo-sub { font-size:12px; color:var(--muted); }
+.topbar-right { display:flex; align-items:center; gap:12px; }
+.pill {
+  display:inline-flex; align-items:center; gap:6px;
+  padding:5px 12px; border-radius:20px;
+  font-size:11px; font-weight:600; letter-spacing:.3px;
+}
+.pill-live { background:rgba(63,185,80,.12); color:var(--green); border:1px solid rgba(63,185,80,.3); }
+.pill-sec  { background:rgba(88,166,255,.1);  color:var(--blue);  border:1px solid rgba(88,166,255,.25); }
+.dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+.dot.pulse { animation: pulse 2s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
+.mono { font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--dim); }
 
-  .pill {
-    display: inline-block; padding: 1px 9px; border-radius: 20px;
-    font-size: .7rem; font-weight: 700; white-space: nowrap;
-  }
-  .pill-buy    { background: #0d2818; color: #3fb950; border: 1px solid #3fb95060; }
-  .pill-sell   { background: #2d1216; color: #f85149; border: 1px solid #f8514960; }
-  .pill-auto   { background: #1c2128; color: #8b949e; border: 1px solid #30363d; }
-  .pill-grant  { background: #0d1a2e; color: #58a6ff; border: 1px solid #58a6ff60; }
+/* ── Controls bar ── */
+.controls {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  padding: 14px 32px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.ctrl-label { font-size:11px; font-weight:600; color:var(--dim); text-transform:uppercase; letter-spacing:.08em; }
 
-  /* Section headers */
-  .section-label {
-    font-size: .7rem; font-weight: 700; letter-spacing: .1em;
-    text-transform: uppercase; color: #484f58; margin-bottom: .5rem;
-  }
+/* ── Content wrapper ── */
+.content { padding: 24px 32px; }
 
-  /* Source badge */
-  .source-pill {
-    display: inline-flex; align-items: center; gap: 5px;
-    background: #1a1f2e; border: 1px solid #30363d;
-    border-radius: 20px; padding: 3px 12px;
-    font-size: .72rem; color: #58a6ff;
-  }
+/* ── Stat cards ── */
+.stats-row { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; margin-bottom:24px; }
+.stat-card {
+  background:var(--card); border:1px solid var(--border);
+  border-radius:12px; padding:16px 20px;
+}
+.stat-label { font-size:10px; font-weight:700; color:var(--dim); text-transform:uppercase; letter-spacing:.1em; margin-bottom:6px; }
+.stat-value { font-size:26px; font-weight:800; color:var(--text); letter-spacing:-1px; }
+.stat-sub   { font-size:11px; color:var(--muted); margin-top:4px; }
+.stat-card.green { border-left:3px solid var(--green); }
+.stat-card.red   { border-left:3px solid var(--red); }
+.stat-card.blue  { border-left:3px solid var(--blue); }
+.stat-card.orange{ border-left:3px solid var(--orange); }
 
-  /* Hide streamlit default elements */
-  #MainMenu, footer, [data-testid="stToolbar"] { display: none; }
+/* ── Section headers ── */
+.section-hdr {
+  font-size:10px; font-weight:700; color:var(--dim);
+  text-transform:uppercase; letter-spacing:.1em;
+  margin-bottom:12px; padding-bottom:8px;
+  border-bottom:1px solid var(--border);
+}
 
-  [data-testid="stDataFrame"] { border-radius: 10px; overflow: hidden; }
+/* ── Leaderboard rows ── */
+.lead-item {
+  display:flex; justify-content:space-between; align-items:center;
+  padding:10px 14px; border-radius:8px; margin-bottom:4px;
+  background:var(--card); border:1px solid var(--border);
+  transition:border-color .15s;
+}
+.lead-item:hover { border-color:var(--border-l); }
+.lead-item.buy  { border-left:3px solid var(--green); }
+.lead-item.sell { border-left:3px solid var(--red); }
+.lead-name  { font-size:13px; font-weight:600; color:var(--text); }
+.lead-meta  { font-size:11px; color:var(--muted); margin-top:2px; }
+.lead-val   { font-size:14px; font-weight:800; white-space:nowrap; }
+.lead-val.green { color:var(--green); }
+.lead-val.red   { color:var(--red); }
 
-  /* Sidebar labels */
-  [data-testid="stSidebar"] label { color: #8b949e !important; }
+/* ── Ticker chip ── */
+.chip {
+  display:inline-block; background:rgba(88,166,255,.1);
+  border:1px solid rgba(88,166,255,.2);
+  border-radius:5px; padding:1px 7px;
+  font-size:10px; font-weight:700; color:var(--blue);
+  font-family:'JetBrains Mono',monospace;
+  margin-right:6px;
+}
+
+/* ── Whale rows ── */
+.whale-row {
+  display:flex; align-items:center; gap:12px;
+  padding:10px 14px; border-radius:8px; margin-bottom:4px;
+  background:var(--card); border:1px solid var(--border);
+}
+.whale-badge {
+  font-size:10px; font-weight:700; padding:3px 8px;
+  border-radius:4px; white-space:nowrap; text-transform:uppercase;
+}
+.badge-buy  { background:rgba(63,185,80,.15);  color:var(--green); }
+.badge-sell { background:rgba(248,81,73,.15);   color:var(--red); }
+
+/* ── Ticker leaderboard ── */
+.ticker-row {
+  display:flex; justify-content:space-between; align-items:center;
+  padding:7px 0; border-bottom:1px solid var(--border);
+}
+.ticker-bar {
+  height:3px; border-radius:2px; display:inline-block;
+  margin:0 8px; opacity:.6; vertical-align:middle;
+}
+
+/* ── Feed table ── */
+.feed-table { width:100%; border-collapse:collapse; font-size:12px; }
+.feed-table th {
+  font-size:10px; font-weight:700; color:var(--dim);
+  text-transform:uppercase; letter-spacing:.08em;
+  padding:8px 12px; border-bottom:1px solid var(--border);
+  text-align:left;
+}
+.feed-table td { padding:9px 12px; border-bottom:1px solid rgba(33,38,45,.6); color:var(--muted); vertical-align:middle; }
+.feed-table td.hi { color:var(--text); font-weight:600; }
+.feed-table tr:hover td { background:var(--hover); }
+
+/* ── Info box ── */
+.info-box {
+  background:var(--card); border:1px solid var(--border);
+  border-radius:10px; padding:18px 20px; margin-bottom:20px;
+}
+.info-box p { font-size:12px; line-height:1.7; color:var(--muted); }
+.info-box strong { color:var(--text); }
+
+/* Override streamlit elements */
+[data-testid="stDataFrame"]         { border-radius:10px; overflow:hidden; }
+[data-testid="stSelectbox"] > div,
+[data-testid="stMultiSelect"] > div { background:var(--card) !important; }
+button[kind="primary"] {
+  background: linear-gradient(135deg,#f0883e,#3fb950) !important;
+  border:none !important; color:#000 !important;
+  font-weight:700 !important; border-radius:8px !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
-# ── Transaction code defs ──────────────────────────────────────────────────────
-TX_INFO = {
-    "P": ("🟢 Open Market Buy",  "buy",   "#3fb950", "pill-buy"),
-    "S": ("🔴 Open Market Sell", "sell",  "#f85149", "pill-sell"),
-    "A": ("🔵 Grant / Award",    "grant", "#58a6ff", "pill-grant"),
-    "M": ("⚙️ Option Exercise",  "auto",  "#8b949e", "pill-auto"),
-    "F": ("⚙️ Tax Withholding",  "auto",  "#8b949e", "pill-auto"),
-    "D": ("⚙️ Disposition",      "auto",  "#8b949e", "pill-auto"),
-    "G": ("⚙️ Gift",             "auto",  "#8b949e", "pill-auto"),
-    "J": ("⚙️ Other",            "auto",  "#8b949e", "pill-auto"),
-    "C": ("⚙️ Conversion",       "auto",  "#8b949e", "pill-auto"),
-    "X": ("⚙️ Option Exercise",  "auto",  "#8b949e", "pill-auto"),
+# ── Transaction codes ──────────────────────────────────────────────────────────
+TX = {
+    "P": ("BUY",   "buy",   "#3fb950", "badge-buy"),
+    "S": ("SELL",  "sell",  "#f85149", "badge-sell"),
+    "A": ("GRANT", "grant", "#58a6ff", "badge-buy"),
+    "M": ("OPTS",  "auto",  "#8b949e", "badge-sell"),
+    "F": ("TAX",   "auto",  "#8b949e", "badge-sell"),
+    "D": ("DISP",  "auto",  "#8b949e", "badge-sell"),
+    "G": ("GIFT",  "auto",  "#8b949e", "badge-sell"),
 }
+def tx(code):
+    return TX.get(str(code).strip().upper(), ("OTH", "auto", "#8b949e", "badge-sell"))
 
-def tx_info(code):
-    return TX_INFO.get(str(code).strip().upper(),
-                       (f"⚙️ {code}", "auto", "#8b949e", "pill-auto"))
-
-# ── Format helpers ─────────────────────────────────────────────────────────────
-def fmt_currency(v, signed=False):
+def fmtv(v, signed=False):
     if v is None or (isinstance(v, float) and pd.isna(v)): return "—"
     v = float(v)
-    prefix = "+" if signed and v > 0 else ("-" if v < 0 else "")
-    av = abs(v)
-    if av >= 1_000_000_000: return f"{prefix}${av/1e9:.1f}B"
-    if av >= 1_000_000:     return f"{prefix}${av/1e6:.1f}M"
-    if av >= 1_000:         return f"{prefix}${av/1e3:.0f}K"
-    return f"{prefix}${av:,.0f}"
+    pre = "+" if signed and v > 0 else ("-" if signed and v < 0 else "")
+    a = abs(v)
+    if a >= 1e9: return f"{pre}${a/1e9:.1f}B"
+    if a >= 1e6: return f"{pre}${a/1e6:.1f}M"
+    if a >= 1e3: return f"{pre}${a/1e3:.0f}K"
+    return f"{pre}${a:,.0f}"
 
-def fmt_shares(v):
+def fmts(v):
     if v is None or (isinstance(v, float) and pd.isna(v)): return "—"
     return f"{float(v):,.0f}"
 
-# ── Data loading ───────────────────────────────────────────────────────────────
+# ── Data ───────────────────────────────────────────────────────────────────────
 @st.cache_data(ttl=1800, show_spinner=False)
-def load_scan_data(days: int, max_filings: int) -> pd.DataFrame:
+def load_data(days, max_filings):
     from scanner import scan
     return scan(days=days, max_filings=max_filings, workers=6)
 
-# ── Sidebar ────────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## 📡 Scanner Settings")
-    st.markdown("---")
-
-    days = st.select_slider(
-        "Lookback period",
-        options=[3, 7, 14, 30],
-        value=7,
-        format_func=lambda x: f"Last {x} day{'s' if x != 1 else ''}",
-    )
-
-    max_filings = st.select_slider(
-        "Filings to scan",
-        options=[100, 200, 400, 600, 800],
-        value=200,
-        format_func=lambda x: f"{x} filings (~{x//100} min)",
-    )
-
-    min_value = st.select_slider(
-        "Min transaction value",
-        options=[0, 10_000, 50_000, 100_000, 500_000, 1_000_000],
-        value=0,
-        format_func=lambda x: "Any size" if x == 0 else fmt_currency(x),
-    )
-
-    tx_types = st.multiselect(
-        "Transaction types",
-        options=["Open Market Buy", "Open Market Sell", "Grant / Award", "Automated"],
-        default=["Open Market Buy", "Open Market Sell"],
-    )
-
-    role_filter = st.multiselect(
-        "Insider role",
-        options=["CEO/Officer", "Director", "10%+ Owner", "Any"],
-        default=["Any"],
-    )
-
-    scan_btn = st.button("🔍 Run Scan", use_container_width=True, type="primary")
-
-    st.markdown("---")
-    st.markdown("""
-    <div style='font-size:.72rem;color:#484f58;line-height:1.6'>
-    📄 Data: <a href='https://www.sec.gov' style='color:#58a6ff'>SEC EDGAR</a> Form 4 filings<br>
-    Updated: Live from EDGAR index<br>
-    Not financial advice.
+# ── Topbar ─────────────────────────────────────────────────────────────────────
+now_str = datetime.now().strftime("%b %d, %Y %H:%M")
+st.markdown(f"""
+<div class="topbar">
+  <div class="topbar-left">
+    <div>
+      <div class="logo">FORM 4</div>
+      <div class="logo-sub">Insider Trading Scanner</div>
     </div>
-    """, unsafe_allow_html=True)
+    <span class="pill pill-live"><span class="dot pulse"></span>LIVE</span>
+    <span class="pill pill-sec">SEC EDGAR</span>
+  </div>
+  <div class="topbar-right">
+    <span class="mono">{now_str} MDT</span>
+  </div>
+</div>
+""", unsafe_allow_html=True)
 
-# ── Header ─────────────────────────────────────────────────────────────────────
-col_icon, col_hdr = st.columns([1, 14])
-with col_icon:
-    st.markdown("<div style='font-size:2.5rem;padding-top:.3rem'>📡</div>", unsafe_allow_html=True)
-with col_hdr:
-    st.markdown("# Insider Trading Scanner")
-    st.markdown("<p style='color:#8b949e;margin-top:-.5rem'>Market-wide Form 4 monitor — tracking every insider buy, sell, and grant filed with the SEC.</p>", unsafe_allow_html=True)
-
-# ── Explainer ──────────────────────────────────────────────────────────────────
-with st.expander("📖 What am I looking at?"):
-    st.markdown("""
-    <div style='color:#c9d1d9;font-size:.9rem;line-height:1.8'>
-    <b style='color:#e6edf3'>Form 4</b> is an SEC-mandated filing. Every corporate insider — CEO, CFO, Director,
-    or 10%+ shareholder — must report any stock transaction <b>within 2 business days</b> of it happening.
-    That means this data is as close to real-time insider intelligence as you can get legally.<br><br>
-
-    <b style='color:#e6edf3'>The signal hierarchy:</b><br>
-    🟢 <b>Open Market Purchase (P)</b> — Insider bought with their own money. The strongest conviction signal.<br>
-    🔴 <b>Open Market Sale (S)</b> — Insider sold. Could mean many things: diversification, taxes, or concern.<br>
-    ⚙️ <b>Automated / 10b5-1 Plan</b> — Pre-scheduled trade set up months ago. Lower signal value.<br>
-    🔵 <b>Grant / Award (A)</b> — Shares granted by the company. Not their own money — lower signal.<br><br>
-
-    <b style='color:#e6edf3'>What makes it interesting:</b> Insiders are legally prohibited from trading on non-public information.
-    But their collective behavior — especially clusters of open market buying — is one of the most historically
-    predictive signals in the market.
-
-    <a href='https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&type=4' style='color:#58a6ff' target='_blank'>
-    → View raw filings on SEC.gov</a>
-    </div>
-    """, unsafe_allow_html=True)
+# ── Controls bar ───────────────────────────────────────────────────────────────
+ctrl_cols = st.columns([1.2, 1.2, 1.5, 1.5, 1])
+with ctrl_cols[0]:
+    days = st.selectbox("", [3, 7, 14, 30], index=1,
+                        format_func=lambda x: f"Last {x} days",
+                        label_visibility="collapsed")
+with ctrl_cols[1]:
+    max_filings = st.selectbox("", [100, 200, 400, 600], index=1,
+                               format_func=lambda x: f"{x} filings",
+                               label_visibility="collapsed")
+with ctrl_cols[2]:
+    min_val = st.selectbox("", [0, 10_000, 50_000, 100_000, 500_000], index=0,
+                           format_func=lambda x: "Any size" if x == 0 else f"Min {fmtv(x)}",
+                           label_visibility="collapsed")
+with ctrl_cols[3]:
+    role = st.selectbox("", ["All roles", "Officers only", "Directors only", "10%+ Owners"], index=0,
+                        label_visibility="collapsed")
+with ctrl_cols[4]:
+    run = st.button("▶ Scan", use_container_width=True, type="primary")
 
 st.divider()
 
-# ── Main scan logic ────────────────────────────────────────────────────────────
-if scan_btn or "scan_df" not in st.session_state:
-    if scan_btn:
-        st.cache_data.clear()
+# ── Run scan ───────────────────────────────────────────────────────────────────
+if run:
+    st.cache_data.clear()
 
-    progress_bar = st.progress(0, text=f"📥 Fetching Form 4 index from SEC EDGAR...")
-    status_text  = st.empty()
-
-    with st.spinner(""):
+if run or "df" not in st.session_state:
+    with st.spinner(f"Scanning {max_filings} SEC EDGAR Form 4 filings..."):
         try:
-            df_raw = load_scan_data(days, max_filings)
-            if df_raw is None:
-                df_raw = pd.DataFrame()
-            st.session_state["scan_df"] = df_raw
-            st.session_state["scan_days"] = days
+            df_raw = load_data(days, max_filings)
+            st.session_state["df"] = df_raw
         except Exception as e:
             st.error(f"Scan failed: {e}")
             st.stop()
 
-    progress_bar.empty()
-    status_text.empty()
-
-if "scan_df" not in st.session_state:
-    st.info("👈 Configure your scan settings and click **Run Scan** to start.")
+if "df" not in st.session_state or st.session_state["df"].empty:
+    st.markdown("""
+    <div style='text-align:center;padding:80px 0'>
+      <div style='font-size:3rem;margin-bottom:16px'>📡</div>
+      <div style='font-size:18px;color:#e6edf3;font-weight:700'>Ready to scan</div>
+      <div style='color:#8b949e;margin-top:8px'>Set your filters above and click ▶ Scan</div>
+    </div>
+    """, unsafe_allow_html=True)
     st.stop()
 
-df_raw = st.session_state["scan_df"]
+# ── Process data ───────────────────────────────────────────────────────────────
+df = st.session_state["df"].copy()
+df["code"]    = df["code"].fillna("?").astype(str).str.strip().str.upper()
+df["tx_type"] = df["code"].apply(lambda c: tx(c)[1])
+df["tx_color"]= df["code"].apply(lambda c: tx(c)[2])
+df["tx_badge"]= df["code"].apply(lambda c: tx(c)[0])
+df["tx_cls"]  = df["code"].apply(lambda c: tx(c)[3])
+df["ticker"]  = df["ticker"].fillna("").str.upper()
+df["insider"] = df["insider"].fillna("Unknown")
+df["title"]   = df["title"].fillna("Insider")
+df["value"]   = pd.to_numeric(df["value"],  errors="coerce")
+df["shares"]  = pd.to_numeric(df["shares"], errors="coerce").fillna(0)
+df["tx_date"] = pd.to_datetime(df["tx_date"], errors="coerce")
 
-if df_raw.empty:
-    st.warning("No Form 4 data returned. Try expanding the lookback window or filing count.")
-    st.stop()
+# Filters
+if min_val > 0:
+    df = df[df["value"].fillna(0) >= min_val]
+if role == "Officers only":
+    df = df[df["is_officer"] == True]
+elif role == "Directors only":
+    df = df[df["is_director"] == True]
+elif role == "10%+ Owners":
+    df = df[df["title"].str.contains("10%", na=False)]
 
-# ── Apply derived columns ──────────────────────────────────────────────────────
-df = df_raw.copy()
-df["code"]     = df["code"].fillna("?").astype(str).str.strip().str.upper()
-df["tx_label"] = df["code"].apply(lambda c: tx_info(c)[0])
-df["tx_type"]  = df["code"].apply(lambda c: tx_info(c)[1])
-df["tx_color"] = df["code"].apply(lambda c: tx_info(c)[2])
-df["tx_pill"]  = df["code"].apply(lambda c: tx_info(c)[3])
-df["insider"]  = df["insider"].fillna("Unknown")
-df["ticker"]   = df["ticker"].fillna("").str.upper()
-df["value"]    = pd.to_numeric(df["value"], errors="coerce")
-df["shares"]   = pd.to_numeric(df["shares"], errors="coerce").fillna(0)
-df["tx_date"]  = pd.to_datetime(df["tx_date"], errors="coerce")
-
-# ── Apply sidebar filters ──────────────────────────────────────────────────────
-# Transaction type filter
-type_map = {
-    "Open Market Buy":  "buy",
-    "Open Market Sell": "sell",
-    "Grant / Award":    "grant",
-    "Automated":        "auto",
-}
-selected_types = [type_map[t] for t in tx_types if t in type_map]
-df = df[df["tx_type"].isin(selected_types)]
-
-# Min value filter
-if min_value > 0:
-    df = df[df["value"].fillna(0) >= min_value]
-
-# Role filter
-if "Any" not in role_filter:
-    masks = []
-    if "CEO/Officer" in role_filter: masks.append(df["is_officer"] == True)
-    if "Director"    in role_filter: masks.append(df["is_director"] == True)
-    if "10%+ Owner"  in role_filter: masks.append(df["title"].str.contains("10%", na=False))
-    if masks:
-        combined = masks[0]
-        for m in masks[1:]: combined = combined | m
-        df = df[combined]
-
-if df.empty:
-    st.warning("No transactions match your current filters. Try adjusting them.")
-    st.stop()
-
-# ── Key aggregates ─────────────────────────────────────────────────────────────
-buys   = df[df["tx_type"] == "buy"]
-sells  = df[df["tx_type"] == "sell"]
-
+buys  = df[df["tx_type"] == "buy"]
+sells = df[df["tx_type"] == "sell"]
 buy_val  = buys["value"].sum()
 sell_val = sells["value"].sum()
 net_val  = buy_val - sell_val
+n_tickers = df[df["ticker"] != ""]["ticker"].nunique()
 
-n_tickers  = df[df["ticker"] != ""]["ticker"].nunique()
-n_insiders = df["insider"].nunique()
-n_filings  = df["accession"].nunique() if "accession" in df.columns else len(df)
+# ── Content ────────────────────────────────────────────────────────────────────
+st.markdown('<div class="content">', unsafe_allow_html=True)
 
-# ── Market Pulse banner ────────────────────────────────────────────────────────
-st.markdown(f"<div class='section-label'>MARKET PULSE · LAST {days} DAY{'S' if days != 1 else ''} · {len(df):,} TRANSACTIONS · {n_tickers} TICKERS · {n_insiders} INSIDERS</div>", unsafe_allow_html=True)
+# ── Stat cards ─────────────────────────────────────────────────────────────────
+net_color = "green" if net_val >= 0 else "red"
+net_arrow = "↑" if net_val >= 0 else "↓"
+st.markdown(f"""
+<div class="stats-row">
+  <div class="stat-card green">
+    <div class="stat-label">Open Market Buys</div>
+    <div class="stat-value">{len(buys)}</div>
+    <div class="stat-sub" style="color:#3fb950">{fmtv(buy_val)} total value</div>
+  </div>
+  <div class="stat-card red">
+    <div class="stat-label">Open Market Sells</div>
+    <div class="stat-value">{len(sells)}</div>
+    <div class="stat-sub" style="color:#f85149">{fmtv(sell_val)} total value</div>
+  </div>
+  <div class="stat-card {net_color}">
+    <div class="stat-label">Net Insider Flow</div>
+    <div class="stat-value">{fmtv(abs(net_val))}</div>
+    <div class="stat-sub" style="color:{'#3fb950' if net_val>=0 else '#f85149'}">{net_arrow} {'Buyers' if net_val>=0 else 'Sellers'} dominant</div>
+  </div>
+  <div class="stat-card blue">
+    <div class="stat-label">Active Tickers</div>
+    <div class="stat-value">{n_tickers}</div>
+    <div class="stat-sub">{df['insider'].nunique()} unique insiders</div>
+  </div>
+  <div class="stat-card orange">
+    <div class="stat-label">Transactions</div>
+    <div class="stat-value">{len(df):,}</div>
+    <div class="stat-sub">Last {days} days · {max_filings} filings scanned</div>
+  </div>
+</div>
+""", unsafe_allow_html=True)
 
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Open Market Buys",  len(buys),   delta=fmt_currency(buy_val),  delta_color="normal")
-c2.metric("Open Market Sells", len(sells),  delta=fmt_currency(-sell_val) if sell_val else None, delta_color="inverse")
-c3.metric("Net Insider Flow",  fmt_currency(net_val, signed=True),
-          delta="Buyers Dominant" if net_val > 0 else "Sellers Dominant",
-          delta_color="normal" if net_val > 0 else "inverse")
-c4.metric("Active Tickers",    n_tickers)
-c5.metric("Unique Insiders",   n_insiders)
-
-st.markdown("")
-
-# ── Main 3-column layout ───────────────────────────────────────────────────────
-left, mid, right = st.columns([1.4, 1.4, 1.2])
-
-# ── LEFT: Hot Buys Leaderboard ────────────────────────────────────────────────
-with left:
-    st.markdown("### 🔥 Top Open Market Buyers")
-    st.markdown("<p style='color:#8b949e;font-size:.8rem'>Ranked by total dollar value of open market purchases — their own money.</p>", unsafe_allow_html=True)
-
-    if not buys.empty:
-        buy_lead = (
-            buys.dropna(subset=["value"])
-            .groupby(["ticker","insider","title"])
-            .agg(total_value=("value","sum"), n_tx=("value","count"),
-                 latest=("tx_date","max"))
-            .reset_index()
-            .sort_values("total_value", ascending=False)
-            .head(15)
-        )
-
-        for _, row in buy_lead.iterrows():
-            ticker_disp = f"<span class='ticker-badge'>{row['ticker']}</span>" if row['ticker'] else ""
-            st.markdown(f"""
-            <div class='lead-row buy-glow'>
-              <div>
-                {ticker_disp}
-                <span style='color:#e6edf3;font-weight:600;margin-left:6px'>{row['insider']}</span><br>
-                <span style='color:#8b949e;font-size:.72rem'>{row['title'] or 'Insider'} · {row['n_tx']} trade{"s" if row['n_tx']>1 else ""} · {row["latest"].strftime("%b %d") if pd.notna(row["latest"]) else ""}</span>
-              </div>
-              <div style='text-align:right;white-space:nowrap'>
-                <span style='color:#3fb950;font-weight:700;font-size:.95rem'>{fmt_currency(row["total_value"])}</span>
-              </div>
-            </div>
-            """, unsafe_allow_html=True)
-    else:
-        st.info("No open market buys in current filter window.")
-
-# ── MID: Top Sellers ──────────────────────────────────────────────────────────
-with mid:
-    st.markdown("### 🚪 Top Open Market Sellers")
-    st.markdown("<p style='color:#8b949e;font-size:.8rem'>Largest open market sales — worth watching, but context matters.</p>", unsafe_allow_html=True)
-
-    if not sells.empty:
-        sell_lead = (
-            sells.dropna(subset=["value"])
-            .groupby(["ticker","insider","title"])
-            .agg(total_value=("value","sum"), n_tx=("value","count"),
-                 latest=("tx_date","max"))
-            .reset_index()
-            .sort_values("total_value", ascending=False)
-            .head(15)
-        )
-
-        for _, row in sell_lead.iterrows():
-            ticker_disp = f"<span class='ticker-badge'>{row['ticker']}</span>" if row['ticker'] else ""
-            st.markdown(f"""
-            <div class='lead-row sell-glow'>
-              <div>
-                {ticker_disp}
-                <span style='color:#e6edf3;font-weight:600;margin-left:6px'>{row['insider']}</span><br>
-                <span style='color:#8b949e;font-size:.72rem'>{row['title'] or 'Insider'} · {row['n_tx']} trade{"s" if row['n_tx']>1 else ""} · {row["latest"].strftime("%b %d") if pd.notna(row["latest"]) else ""}</span>
-              </div>
-              <div style='text-align:right;white-space:nowrap'>
-                <span style='color:#f85149;font-weight:700;font-size:.95rem'>{fmt_currency(row["total_value"])}</span>
-              </div>
-            </div>
-            """, unsafe_allow_html=True)
-    else:
-        st.info("No open market sells in current filter window.")
-
-# ── RIGHT: Hottest Tickers ─────────────────────────────────────────────────────
-with right:
-    st.markdown("### 📊 Hottest Tickers")
-    st.markdown("<p style='color:#8b949e;font-size:.8rem'>Most active by net insider buying pressure.</p>", unsafe_allow_html=True)
-
-    ticker_agg = (
-        df[df["ticker"] != ""]
-        .groupby("ticker")
-        .apply(lambda g: pd.Series({
-            "buy_val":  g.loc[g["tx_type"]=="buy",  "value"].sum(),
-            "sell_val": g.loc[g["tx_type"]=="sell", "value"].sum(),
-            "n_buy":    (g["tx_type"]=="buy").sum(),
-            "n_sell":   (g["tx_type"]=="sell").sum(),
-            "n_total":  len(g),
-        }), include_groups=False)
-        .reset_index()
-    )
-    ticker_agg["net"] = ticker_agg["buy_val"] - ticker_agg["sell_val"]
-    ticker_agg = ticker_agg.sort_values("net", ascending=False).head(20)
-
-    for _, row in ticker_agg.iterrows():
-        net    = row["net"]
-        color  = "#3fb950" if net >= 0 else "#f85149"
-        arrow  = "▲" if net >= 0 else "▼"
-        label  = fmt_currency(abs(net), signed=False) if abs(net) > 0 else f"{int(row['n_total'])} tx"
-
-        bar_pct = min(100, int(abs(net) / max(ticker_agg["net"].abs().max(), 1) * 100))
-
-        st.markdown(f"""
-        <div style='display:flex;justify-content:space-between;align-items:center;
-             padding:.35rem 0;border-bottom:1px solid #21262d'>
-          <div style='display:flex;align-items:center;gap:.5rem'>
-            <span class='ticker-badge'>{row['ticker']}</span>
-            <div style='width:{bar_pct}px;height:4px;background:{color};border-radius:2px;opacity:.6'></div>
-          </div>
-          <span style='color:{color};font-weight:700;font-size:.85rem'>{arrow} {label}</span>
-        </div>
-        """, unsafe_allow_html=True)
-
-st.divider()
-
-# ── Buy/Sell flow chart ────────────────────────────────────────────────────────
-st.markdown("### 📈 Insider Flow Over Time")
-st.markdown("<p style='color:#8b949e;font-size:.8rem'>Daily aggregate dollar value of open market buys vs sells. A rising green trend is historically bullish.</p>", unsafe_allow_html=True)
-
-chart_df = df[df["tx_type"].isin(["buy","sell"])].copy()
-chart_df["date_only"] = chart_df["tx_date"].dt.date
-
-daily = chart_df.groupby(["date_only","tx_type"])["value"].sum().reset_index()
-buy_daily  = daily[daily["tx_type"]=="buy"].rename(columns={"value":"buy_val"})
-sell_daily = daily[daily["tx_type"]=="sell"].rename(columns={"value":"sell_val"})
-
-merged = pd.merge(buy_daily[["date_only","buy_val"]],
-                  sell_daily[["date_only","sell_val"]],
-                  on="date_only", how="outer").fillna(0)
-merged = merged.sort_values("date_only")
+# ── Flow chart ─────────────────────────────────────────────────────────────────
+flow_df = df[df["tx_type"].isin(["buy","sell"])].copy()
+flow_df["date_only"] = flow_df["tx_date"].dt.date
+daily = flow_df.groupby(["date_only","tx_type"])["value"].sum().reset_index()
+buy_d  = daily[daily["tx_type"]=="buy"].rename(columns={"value":"bv"})
+sell_d = daily[daily["tx_type"]=="sell"].rename(columns={"value":"sv"})
+merged = pd.merge(buy_d[["date_only","bv"]], sell_d[["date_only","sv"]], on="date_only", how="outer").fillna(0).sort_values("date_only")
 
 if not merged.empty:
     fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=merged["date_only"], y=merged["buy_val"],
-        name="Open Market Buys", marker_color="#3fb950", opacity=0.85,
-    ))
-    fig.add_trace(go.Bar(
-        x=merged["date_only"], y=-merged["sell_val"],
-        name="Open Market Sells", marker_color="#f85149", opacity=0.85,
-    ))
+    fig.add_trace(go.Bar(x=merged["date_only"], y=merged["bv"],  name="Buys",  marker_color="#3fb950", opacity=.85))
+    fig.add_trace(go.Bar(x=merged["date_only"], y=-merged["sv"], name="Sells", marker_color="#f85149", opacity=.85))
     fig.update_layout(
-        barmode="group",
-        plot_bgcolor="#0d1117", paper_bgcolor="#161b22",
-        font=dict(color="#8b949e", size=11),
-        legend=dict(bgcolor="#161b22", bordercolor="#30363d", orientation="h", y=1.05),
-        xaxis=dict(gridcolor="#21262d"),
-        yaxis=dict(gridcolor="#21262d", tickprefix="$", tickformat=".2s",
-                   title="Transaction Value (sells shown negative)"),
-        margin=dict(l=10, r=10, t=10, b=10),
-        height=260,
+        barmode="group", height=200,
+        plot_bgcolor="#06080d", paper_bgcolor="#0d1117",
+        font=dict(color="#8b949e", size=10, family="Inter"),
+        legend=dict(bgcolor="#0d1117", bordercolor="#21262d", orientation="h", y=1.1, x=0),
+        xaxis=dict(gridcolor="#21262d", showgrid=True),
+        yaxis=dict(gridcolor="#21262d", tickprefix="$", tickformat=".2s"),
+        margin=dict(l=0, r=0, t=0, b=0),
     )
     st.plotly_chart(fig, use_container_width=True)
 
-st.divider()
+st.markdown("")
 
-# ── Whale Watch: Biggest single transactions ───────────────────────────────────
-col_whale, col_donut = st.columns([1.6, 1])
+# ── Three columns: buyers / sellers / hottest tickers ─────────────────────────
+c1, c2, c3 = st.columns([1, 1, 1])
 
-with col_whale:
-    st.markdown("### 🐋 Whale Watch — Biggest Single Transactions")
-    st.markdown("<p style='color:#8b949e;font-size:.8rem'>The largest individual transactions. CEOs writing million-dollar checks for their own stock are the loudest signal in the market.</p>", unsafe_allow_html=True)
-
-    whales = (
-        df[df["tx_type"].isin(["buy","sell"])]
-        .dropna(subset=["value"])
-        .nlargest(12, "value")
-    )
-
-    if not whales.empty:
-        for _, row in whales.iterrows():
-            ttype  = row["tx_type"]
-            color  = "#3fb950" if ttype == "buy" else "#f85149"
-            label  = "🟢 BUY" if ttype == "buy" else "🔴 SELL"
-            pill   = "pill-buy" if ttype == "buy" else "pill-sell"
-            tick   = f"<span class='ticker-badge'>{row['ticker']}</span>" if row['ticker'] else ""
-            date_s = row['tx_date'].strftime("%b %d, %Y") if pd.notna(row['tx_date']) else "—"
+with c1:
+    st.markdown('<div class="section-hdr">🟢 Top Open Market Buyers</div>', unsafe_allow_html=True)
+    if not buys.empty:
+        lead = (buys.dropna(subset=["value"])
+                .groupby(["ticker","insider","title"])
+                .agg(v=("value","sum"), n=("value","count"), d=("tx_date","max"))
+                .reset_index().sort_values("v", ascending=False).head(12))
+        for _, r in lead.iterrows():
+            chip = f'<span class="chip">{r["ticker"]}</span>' if r["ticker"] else ""
+            date_s = r["d"].strftime("%b %d") if pd.notna(r["d"]) else ""
             st.markdown(f"""
-            <div class='feed-row' style='background:#161b22;border-radius:8px;margin-bottom:.3rem;border:1px solid #21262d'>
-              <span class='pill {pill}'>{label}</span>
-              {tick}
-              <div style='flex:1'>
-                <span style='color:#e6edf3;font-weight:600'>{row['insider']}</span>
-                <span style='color:#8b949e;font-size:.75rem'> · {row['title'] or 'Insider'}</span>
+            <div class="lead-item buy">
+              <div>{chip}<span class="lead-name">{r["insider"]}</span>
+                <div class="lead-meta">{r["title"]} · {r["n"]} trade{"s" if r["n"]>1 else ""} · {date_s}</div>
               </div>
-              <div style='text-align:right'>
-                <span style='color:{color};font-weight:700'>{fmt_currency(row["value"])}</span><br>
-                <span style='color:#8b949e;font-size:.72rem'>{fmt_shares(row["shares"])} shares · {date_s}</span>
+              <div class="lead-val green">{fmtv(r["v"])}</div>
+            </div>""", unsafe_allow_html=True)
+    else:
+        st.markdown('<div style="color:#484f58;font-size:12px;padding:20px 0">No open market buys in window</div>', unsafe_allow_html=True)
+
+with c2:
+    st.markdown('<div class="section-hdr">🔴 Top Open Market Sellers</div>', unsafe_allow_html=True)
+    if not sells.empty:
+        lead = (sells.dropna(subset=["value"])
+                .groupby(["ticker","insider","title"])
+                .agg(v=("value","sum"), n=("value","count"), d=("tx_date","max"))
+                .reset_index().sort_values("v", ascending=False).head(12))
+        for _, r in lead.iterrows():
+            chip = f'<span class="chip">{r["ticker"]}</span>' if r["ticker"] else ""
+            date_s = r["d"].strftime("%b %d") if pd.notna(r["d"]) else ""
+            st.markdown(f"""
+            <div class="lead-item sell">
+              <div>{chip}<span class="lead-name">{r["insider"]}</span>
+                <div class="lead-meta">{r["title"]} · {r["n"]} trade{"s" if r["n"]>1 else ""} · {date_s}</div>
               </div>
-            </div>
-            """, unsafe_allow_html=True)
+              <div class="lead-val red">{fmtv(r["v"])}</div>
+            </div>""", unsafe_allow_html=True)
+    else:
+        st.markdown('<div style="color:#484f58;font-size:12px;padding:20px 0">No open market sells in window</div>', unsafe_allow_html=True)
 
-with col_donut:
-    st.markdown("### 🎯 Transaction Mix")
-    st.markdown("<p style='color:#8b949e;font-size:.8rem'>Composition of all insider activity in the scan window.</p>", unsafe_allow_html=True)
+with c3:
+    st.markdown('<div class="section-hdr">📊 Hottest Tickers — Net Buying</div>', unsafe_allow_html=True)
+    ta = (df[df["ticker"] != ""].groupby("ticker")
+          .apply(lambda g: pd.Series({
+              "buy":  g.loc[g["tx_type"]=="buy",  "value"].sum(),
+              "sell": g.loc[g["tx_type"]=="sell", "value"].sum(),
+          }), include_groups=False)
+          .reset_index())
+    ta["net"] = ta["buy"] - ta["sell"]
+    ta = ta.sort_values("net", ascending=False).head(20)
+    max_abs = ta["net"].abs().max() or 1
+    for _, r in ta.iterrows():
+        net = r["net"]
+        color = "#3fb950" if net >= 0 else "#f85149"
+        arrow = "▲" if net >= 0 else "▼"
+        bar_w = int(abs(net) / max_abs * 80)
+        st.markdown(f"""
+        <div class="ticker-row">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="chip">{r["ticker"]}</span>
+            <div class="ticker-bar" style="width:{bar_w}px;background:{color}"></div>
+          </div>
+          <span style="color:{color};font-weight:700;font-size:12px">{arrow} {fmtv(abs(net))}</span>
+        </div>""", unsafe_allow_html=True)
 
-    counts = df["tx_type"].value_counts()
-    labels_map = {"buy": "Open Market Buys", "sell": "Open Market Sells",
-                  "grant": "Grants/Awards",  "auto": "Automated"}
-    colors_map = {"buy": "#3fb950", "sell": "#f85149", "grant": "#58a6ff", "auto": "#484f58"}
+st.markdown("")
+st.divider()
 
-    if not counts.empty:
-        fig_d = go.Figure(go.Pie(
-            labels=[labels_map.get(k, k) for k in counts.index],
-            values=counts.values,
-            hole=0.55,
-            marker=dict(colors=[colors_map.get(k, "#8b949e") for k in counts.index]),
-            textinfo="percent",
-            hovertemplate="%{label}: %{value}<extra></extra>",
-        ))
-        fig_d.update_layout(
-            plot_bgcolor="#0d1117", paper_bgcolor="#161b22",
-            font=dict(color="#8b949e"),
-            legend=dict(bgcolor="#161b22", font=dict(size=10), orientation="h", y=-0.1),
-            margin=dict(l=0, r=0, t=10, b=10),
-            height=280,
-        )
-        st.plotly_chart(fig_d, use_container_width=True)
+# ── Whale Watch + Signal Guide ─────────────────────────────────────────────────
+w1, w2 = st.columns([2, 1])
+
+with w1:
+    st.markdown('<div class="section-hdr">🐋 Whale Watch — Biggest Single Transactions</div>', unsafe_allow_html=True)
+    whales = df[df["tx_type"].isin(["buy","sell"])].dropna(subset=["value"]).nlargest(10, "value")
+    if not whales.empty:
+        for _, r in whales.iterrows():
+            chip   = f'<span class="chip">{r["ticker"]}</span>' if r["ticker"] else ""
+            cls    = "badge-buy" if r["tx_type"]=="buy" else "badge-sell"
+            label  = "BUY" if r["tx_type"]=="buy" else "SELL"
+            color  = "#3fb950" if r["tx_type"]=="buy" else "#f85149"
+            date_s = r["tx_date"].strftime("%b %d, %Y") if pd.notna(r["tx_date"]) else "—"
+            st.markdown(f"""
+            <div class="whale-row">
+              <span class="whale-badge {cls}">{label}</span>
+              {chip}
+              <div style="flex:1">
+                <span style="color:#e6edf3;font-weight:600;font-size:13px">{r["insider"]}</span>
+                <span style="color:#8b949e;font-size:11px"> · {r["title"]}</span>
+              </div>
+              <div style="text-align:right">
+                <div style="color:{color};font-weight:800;font-size:14px">{fmtv(r["value"])}</div>
+                <div style="color:#484f58;font-size:10px">{fmts(r["shares"])} shares · {date_s}</div>
+              </div>
+            </div>""", unsafe_allow_html=True)
+
+with w2:
+    st.markdown('<div class="section-hdr">📖 Signal Guide</div>', unsafe_allow_html=True)
+    st.markdown("""
+    <div class="info-box">
+      <p>
+        <strong>Form 4</strong> must be filed within 2 business days of any insider transaction. It's the closest thing to real-time intel on C-suite conviction.<br><br>
+        <strong style="color:#3fb950">🟢 Open Market Buy (P)</strong><br>
+        Insider bought with their own money. The strongest signal — no obligation, pure conviction.<br><br>
+        <strong style="color:#f85149">🔴 Open Market Sell (S)</strong><br>
+        Could be diversification, taxes, or concern. Context matters — is it clustered before earnings?<br><br>
+        <strong style="color:#8b949e">⚙️ 10b5-1 / Automated</strong><br>
+        Pre-scheduled plans. Lower signal — set up months ago, not a current view.<br><br>
+        <strong style="color:#58a6ff">🔵 Grant / Award (A)</strong><br>
+        Company-granted shares. Not their own money — filter these out when reading conviction.<br><br>
+        <a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&type=4" target="_blank" style="color:#58a6ff;font-size:11px">→ View raw filings on SEC.gov</a>
+      </p>
+    </div>
+    """, unsafe_allow_html=True)
 
 st.divider()
 
-# ── Full Live Feed ─────────────────────────────────────────────────────────────
-st.markdown("### 📋 Live Feed — All Transactions")
-st.markdown("<p style='color:#8b949e;font-size:.8rem'>Every Form 4 transaction captured in this scan, newest first. Filter and sort below.</p>", unsafe_allow_html=True)
+# ── Full feed ──────────────────────────────────────────────────────────────────
+st.markdown('<div class="section-hdr">📋 Full Transaction Feed</div>', unsafe_allow_html=True)
 
-fc1, fc2, fc3 = st.columns([2, 2, 1])
+fc1, fc2 = st.columns([2, 3])
 with fc1:
-    tfilter = st.multiselect("Type", df["tx_label"].unique(), default=df["tx_label"].unique(), label_visibility="collapsed")
+    search = st.text_input("", placeholder="Search ticker or insider name...", label_visibility="collapsed")
 with fc2:
-    search  = st.text_input("Search ticker or insider", placeholder="e.g. NVDA or Jensen Huang", label_visibility="collapsed")
-with fc3:
-    sort_by = st.selectbox("Sort", ["Date (newest)", "Value (largest)", "Shares (most)"], label_visibility="collapsed")
+    type_filter = st.multiselect("", df["tx_badge"].unique().tolist(), default=df["tx_badge"].unique().tolist(), label_visibility="collapsed")
 
-feed = df[df["tx_label"].isin(tfilter)].copy()
+feed = df.copy()
 if search:
-    mask = (feed["ticker"].str.contains(search.upper(), na=False) |
-            feed["insider"].str.contains(search, case=False, na=False))
-    feed = feed[mask]
+    feed = feed[feed["ticker"].str.contains(search.upper(), na=False) | feed["insider"].str.contains(search, case=False, na=False)]
+feed = feed[feed["tx_badge"].isin(type_filter)]
+feed = feed.sort_values("tx_date", ascending=False)
 
-sort_col = {"Date (newest)": "tx_date", "Value (largest)": "value", "Shares (most)": "shares"}[sort_by]
-feed = feed.sort_values(sort_col, ascending=False)
+disp = feed[["tx_date","ticker","insider","title","tx_badge","shares","price","value"]].copy()
+disp.columns = ["Date","Ticker","Insider","Title","Type","Shares","Price","Value"]
+disp["Date"]   = pd.to_datetime(disp["Date"]).dt.strftime("%b %d, %Y")
+disp["Shares"] = disp["Shares"].apply(fmts)
+disp["Price"]  = disp["Price"].apply(lambda x: f"${float(x):,.2f}" if pd.notna(x) and x else "—")
+disp["Value"]  = disp["Value"].apply(fmtv)
 
-display = feed[[
-    "tx_date", "ticker", "insider", "title", "tx_label", "shares", "price", "value", "shares_after"
-]].copy()
-display.columns = ["Date", "Ticker", "Insider", "Title", "Transaction", "Shares", "Price", "Value", "Shares After"]
-display["Date"]        = pd.to_datetime(display["Date"]).dt.strftime("%b %d, %Y")
-display["Shares"]      = display["Shares"].apply(fmt_shares)
-display["Price"]       = display["Price"].apply(lambda x: f"${float(x):,.2f}" if pd.notna(x) and x else "—")
-display["Value"]       = display["Value"].apply(fmt_currency)
-display["Shares After"]= display["Shares After"].apply(lambda x: fmt_shares(x) if pd.notna(x) else "—")
-
-st.dataframe(display, use_container_width=True, hide_index=True, height=450)
+st.dataframe(disp, use_container_width=True, hide_index=True, height=420)
 
 # ── Footer ─────────────────────────────────────────────────────────────────────
-st.divider()
 st.markdown(f"""
-<div style='text-align:center;color:#484f58;font-size:.75rem;padding:.5rem 0'>
-  📄 Data pulled live from <a href='https://www.sec.gov' style='color:#58a6ff' target='_blank'>SEC EDGAR</a> Form 4 filings
-  via <a href='https://github.com/dgunning/edgartools' style='color:#58a6ff' target='_blank'>edgartools</a> (open source, no API key). &nbsp;·&nbsp;
-  Not financial advice. Always verify at <a href='https://efts.sec.gov/LATEST/search-index?forms=4' style='color:#58a6ff' target='_blank'>EDGAR EFTS</a>.
+<div style="text-align:center;padding:24px 0 12px;color:#484f58;font-size:11px">
+  Data sourced live from <a href="https://www.sec.gov" style="color:#58a6ff" target="_blank">SEC EDGAR</a> Form 4 filings
+  via <a href="https://github.com/dgunning/edgartools" style="color:#58a6ff" target="_blank">edgartools</a>.
+  Not financial advice. &nbsp;·&nbsp; Last scan: {datetime.now().strftime("%b %d, %Y %H:%M")} MDT
 </div>
 """, unsafe_allow_html=True)
+
+st.markdown('</div>', unsafe_allow_html=True)
