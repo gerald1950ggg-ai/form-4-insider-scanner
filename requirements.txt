@@ -1,0 +1,5 @@
+edgartools==5.26.1
+pandas==2.3.3
+plotly==6.6.0
+requests==2.33.0
+streamlit==1.55.0
